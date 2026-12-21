@@ -3,6 +3,7 @@ src/models/scorer.py
 --------------------
 Applies trained pipeline → enroll_probability + score_tier (hot/warm/cold).
 """
+
 from __future__ import annotations
 
 import sqlite3
@@ -20,19 +21,21 @@ logger = get_logger(__name__)
 class DebtSettlementScorer:
 
     def __init__(self, config: PipelineConfig, model_pipeline: Pipeline):
-        self.cfg      = config
+        self.cfg = config
         self.pipeline = model_pipeline
 
     def score(self, df: pd.DataFrame) -> pd.DataFrame:
         logger.info(f"Scoring {len(df):,} debt settlement leads...")
-        drop  = [c for c in self.cfg.features["drop_columns"] if c in df.columns]
+        drop = [c for c in self.cfg.features["drop_columns"] if c in df.columns]
         target = self.cfg.model["target_column"]
         X = df.drop(columns=drop + [target], errors="ignore")
 
-        proba  = self.pipeline.predict_proba(X)[:, 1]
+        proba = self.pipeline.predict_proba(X)[:, 1]
         result = df.copy()
         result[self.cfg.scoring["score_column"]] = proba.round(4)
-        result["score_tier"] = result[self.cfg.scoring["score_column"]].apply(self._tier)
+        result["score_tier"] = result[self.cfg.scoring["score_column"]].apply(
+            self._tier
+        )
 
         counts = result["score_tier"].value_counts().to_dict()
         logger.info(
@@ -43,9 +46,16 @@ class DebtSettlementScorer:
         return result
 
     def save_output(self, scored_df: pd.DataFrame) -> Path:
-        out_cols = [c for c in self.cfg.scoring["output_columns"] if c in scored_df.columns]
-        for col in ["enroll_probability", "score_tier", "financial_distress_index",
-                    "legal_pressure_score", "bank_stress_score"]:
+        out_cols = [
+            c for c in self.cfg.scoring["output_columns"] if c in scored_df.columns
+        ]
+        for col in [
+            "enroll_probability",
+            "score_tier",
+            "financial_distress_index",
+            "legal_pressure_score",
+            "bank_stress_score",
+        ]:
             if col not in out_cols and col in scored_df.columns:
                 out_cols.append(col)
 
@@ -71,6 +81,8 @@ class DebtSettlementScorer:
 
     def _tier(self, score: float) -> str:
         t = self.cfg.scoring["tier_thresholds"]
-        if score >= t["hot"]:  return "hot"
-        if score >= t["warm"]: return "warm"
+        if score >= t["hot"]:
+            return "hot"
+        if score >= t["warm"]:
+            return "warm"
         return "cold"

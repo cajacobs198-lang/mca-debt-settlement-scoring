@@ -1,6 +1,6 @@
 # 💼 MCA Debt Settlement Lead Scoring Engine
 
-> **AI-powered enrollment prediction for MCA debt settlement leads.**  
+> **Synthetic demonstration of enrollment prediction for MCA debt settlement leads.**
 > Built around the real signals that determine whether a distressed merchant will
 > enroll in a settlement program: debt load vs. revenue, bank account health, legal
 > pressure, MCA stacking depth, and behavioral intent.
@@ -67,18 +67,27 @@ Raw CSV  (web form / affiliate feed / CRM export)
 
 ---
 
-## 📊 Model Performance
+## Model performance on a synthetic holdout
 
-| Metric    | Score  |
-|-----------|--------|
-| ROC-AUC   | 0.972  |
-| F1 Score  | 0.919  |
-| Precision | 0.878  |
-| Recall    | 0.963  |
-| Accuracy  | 0.892  |
+**ROC-AUC 0.9728 on 415 generated examples.** The [generator](data/raw/generate_leads.py) assigns `enrolled = 1` when a noisy score combining financial distress and behavior exceeds 0.45. The model sees many of the inputs used to construct the target. These results measure how well it recovers that rule. Real outcomes require separate validation.
 
-*Evaluated on 415-lead held-out test set (20% stratified split).*
-*High recall is intentional — missing a hot enrollment is more costly than reviewing a borderline lead.*
+Reproduce the run from the repository root after installing the requirements. The data seed is 42 and the stratified 80/20 split uses seed 42. The example used Python 3.12 and scikit-learn 1.4.
+
+```bash
+python data/raw/generate_leads.py
+python main.py --full
+python -m json.tool data/output/metrics.json
+```
+
+| Synthetic holdout metric | Result |
+| --- | ---: |
+| ROC-AUC | 0.9728 |
+| F1 | 0.9244 |
+| Precision | 0.8796 |
+| Recall | 0.9741 |
+| Accuracy | 0.8964 |
+
+At a cutoff of 0.40, the confusion matrix contains 263 true positives, 36 false positives, 109 true negatives and 7 false negatives. The operational tier boundaries are configured separately.
 
 ---
 
@@ -164,47 +173,28 @@ mca-debt-settlement-scoring/
 ### 1. Clone & Install
 
 ```bash
-git clone https://github.com/yourhandle/mca-debt-settlement-scoring.git
+git clone https://github.com/cajacobs198-lang/mca-debt-settlement-scoring.git
 cd mca-debt-settlement-scoring
 python -m venv .venv
 source .venv/bin/activate       # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-### 2. Generate Sample Data
+### 2. Generate sample data
 
 ```bash
 python data/raw/generate_leads.py
-# ✓ Generated 3,075 MCA debt settlement leads
-# Enrolled: 56.2% base rate
-# Avg total MCA balance: $122,323
-# Avg payment/revenue ratio: 54.71%
-# Avg MCA positions: 2.3
-# With active lawsuit: 496
 ```
 
-### 3. Run the Full Pipeline
+The raw file includes duplicates. In this run, 1,686 of 3,075 rows (54.8%) had `enrolled = 1` before cleaning.
+
+### 3. Train and score
 
 ```bash
 python main.py --full
 ```
 
-```
-MCA DEBT SETTLEMENT — TRAINING PIPELINE
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-Ingestion COMPLETE — 2,073 qualified leads (927 hard-disqualified)
-Feature Engineering: 10 derived features added
-Train/test: 1,658 / 415  (enroll rate 65%)
-Best CV AUC: 0.9726
-
-  ROC-AUC  : 0.9720
-  F1 Score : 0.9187
-  Precision: 0.8784
-  Recall   : 0.9630
-
-Tiers — 🔴 Hot: 1,312  🟡 Warm: 97  🔵 Cold: 664
-Scored CSV → data/output/leads_scored.csv
-```
+Compare `data/output/metrics.json` with the [synthetic holdout](#model-performance-on-a-synthetic-holdout) above. The scored CSV includes training records, so use the holdout for evaluation.
 
 ### 4. Other Modes
 
@@ -281,17 +271,7 @@ curl -X POST http://localhost:8000/score \
 curl http://localhost:8000/leads/stats
 ```
 
-```json
-{
-  "total_scored": 2073,
-  "total_disqualified": 927,
-  "tier_breakdown": {"hot": 1312, "warm": 97, "cold": 664},
-  "avg_enroll_probability": 0.6014,
-  "avg_total_mca_balance": 122323,
-  "avg_payment_to_revenue": 0.5471,
-  "pct_with_active_lawsuit": 0.1613
-}
-```
+This endpoint summarizes the current scored data, including training rows.
 
 ### 7. Run Tests
 
@@ -337,7 +317,7 @@ are centralized in `configs/pipeline.yaml` — no hardcoded values anywhere in l
 
 ---
 
-## 📤 Sample Output (`leads_scored.csv`)
+## 📤 Illustrative Output (`leads_scored.csv`)
 
 | lead_id | business_name | industry | total_mca_balance | payment_to_revenue | months_delinquent | urgency_score | enroll_probability | score_tier |
 |---|---|---|---|---|---|---|---|---|

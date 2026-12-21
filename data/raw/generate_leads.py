@@ -19,7 +19,7 @@ Key signals modeled:
   - Urgency signals (lawsuit, levy, bank freeze, UCC lien)
 
 Target: enrolled — did merchant enroll in a settlement program?
-Realistic ~32% enrollment rate.
+Synthetic outcomes use the noisy score below.
 
 Run: python data/raw/generate_leads.py
 """
@@ -390,7 +390,7 @@ if __name__ == "__main__":
     df.to_csv(out, index=False)
     enrolled = int(df["enrolled"].sum())
     print(f"✓ Generated {len(df):,} MCA debt settlement leads → {out}")
-    print(f"  Enrolled: {enrolled:,} ({enrolled/N:.1%} rate)")
+    print(f"  Enrolled: {enrolled:,} ({enrolled/len(df):.1%} rate)")
     print(f"  Avg total MCA balance: ${df['total_mca_balance'].mean():,.0f}")
     print(f"  Avg payment/revenue ratio: {df['payment_to_revenue_ratio'].mean():.2%}")
     print(f"  Avg MCA positions: {df['n_mca_positions'].mean():.1f}")

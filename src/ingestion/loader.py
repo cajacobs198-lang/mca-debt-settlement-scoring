@@ -11,10 +11,10 @@ Stages:
   5. Apply hard-disqualify rules (too small, not behind)
   6. Persist: processed CSV + SQLite (raw_leads, disqualified_leads)
 """
+
 from __future__ import annotations
 
 import sqlite3
-from pathlib import Path
 
 import pandas as pd
 
@@ -81,16 +81,35 @@ class DebtSettlementIngestionPipeline:
 
     def _coerce_types(self, df: pd.DataFrame) -> pd.DataFrame:
         numeric_cols = [
-            "total_mca_balance", "monthly_gross_revenue", "total_daily_ach_debit",
-            "monthly_debt_service", "payment_to_revenue_ratio", "debt_to_revenue_ratio",
-            "avg_daily_balance", "nsf_count_90d", "ach_reversals_90d",
-            "bank_account_frozen", "months_delinquent", "in_default",
-            "has_active_lawsuit", "has_judgment", "has_bank_levy_threatened",
-            "has_personal_guarantee", "confessions_of_judgment", "has_ucc_lien",
-            "owner_fico", "n_mca_positions", "time_in_business_months",
-            "called_in", "completed_consultation", "provided_bank_statements",
-            "urgency_score", "days_since_inquiry", "enrolled",
-            "est_settlement_savings_pct", "est_settlement_amount",
+            "total_mca_balance",
+            "monthly_gross_revenue",
+            "total_daily_ach_debit",
+            "monthly_debt_service",
+            "payment_to_revenue_ratio",
+            "debt_to_revenue_ratio",
+            "avg_daily_balance",
+            "nsf_count_90d",
+            "ach_reversals_90d",
+            "bank_account_frozen",
+            "months_delinquent",
+            "in_default",
+            "has_active_lawsuit",
+            "has_judgment",
+            "has_bank_levy_threatened",
+            "has_personal_guarantee",
+            "confessions_of_judgment",
+            "has_ucc_lien",
+            "owner_fico",
+            "n_mca_positions",
+            "time_in_business_months",
+            "called_in",
+            "completed_consultation",
+            "provided_bank_statements",
+            "urgency_score",
+            "days_since_inquiry",
+            "enrolled",
+            "est_settlement_savings_pct",
+            "est_settlement_amount",
         ]
         for col in numeric_cols:
             if col in df.columns:
@@ -125,7 +144,9 @@ class DebtSettlementIngestionPipeline:
             keep &= df["total_mca_balance"].fillna(0) >= rules["min_total_mca_balance"]
 
         if "monthly_gross_revenue" in df.columns:
-            keep &= df["monthly_gross_revenue"].fillna(0) >= rules["min_monthly_revenue"]
+            keep &= (
+                df["monthly_gross_revenue"].fillna(0) >= rules["min_monthly_revenue"]
+            )
 
         if "months_delinquent" in df.columns:
             keep &= df["months_delinquent"].fillna(0) > rules["max_months_delinquent"]

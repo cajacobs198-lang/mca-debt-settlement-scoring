@@ -1,27 +1,13 @@
 # 💼 MCA Debt Settlement Lead Scoring Engine
 
 > **Synthetic demonstration of enrollment prediction for MCA debt settlement leads.**
-> Built around the real signals that determine whether a distressed merchant will
-> enroll in a settlement program: debt load vs. revenue, bank account health, legal
-> pressure, MCA stacking depth, and behavioral intent.
+> The example separates two decisions. Which fictional records meet the intake rules? Of those, which receive the highest estimated enrollment probability?
 
----
+## One eligibility check for three entry points
 
-## 📌 Problem Statement
+A row with a $9,999 balance fails the demo’s $10,000 minimum. It should get the same result whether it arrives in a nightly import, a JSON request or a CSV upload. All three paths use [the same check](src/ingestion/loader.py) before deriving features. The [regression tests](tests/test_all.py) run the same synthetic examples through all three paths.
 
-Debt settlement firms working with MCA borrowers face a qualification problem at scale.
-Inbound leads range from merchants who are genuinely overwhelmed and ready to enroll
-immediately, to merchants who are mildly stressed and not yet motivated, to completely
-unqualifiable leads (too small, not behind, or no personal guarantee exposure).
-
-Without a scoring system, intake teams spend equal time on all three categories —
-burning consultant hours on leads that will never convert while hot, urgent leads wait
-too long and eventually call a competitor.
-
-**This engine solves that.** It ingests raw merchant lead data, gates out hard
-disqualifications, engineers 10 MCA-domain-specific distress and intent features,
-trains a tuned ML model, and outputs every lead ranked by enrollment probability with a
-Hot / Warm / Cold tier so your team works the right file first.
+The thresholds are illustrative. The model learns from generated examples and has no validation on actual enrollment outcomes.
 
 ---
 
@@ -108,15 +94,29 @@ At a cutoff of 0.40, the confusion matrix contains 263 true positives, 36 false 
 
 ---
 
-## 🚫 Hard Disqualification Rules (Applied at Ingestion)
+## Eligibility rules for the demo
 
-Removed from pipeline at intake — tracked in `disqualified_leads` SQLite table:
+| Field | Required value |
+| --- | --- |
+| `total_mca_balance` | At least $10,000 |
+| `monthly_gross_revenue` | At least $8,000 |
+| `months_delinquent` | Greater than 0 |
 
-| Rule | Threshold | Reason |
-|---|---|---|
-| Total MCA balance | < $10,000 | Nothing material to settle |
-| Monthly gross revenue | < $8,000 | Cannot structure any viable payment plan |
-| Months delinquent | = 0 | Not behind = no urgency, no motivation to enroll |
+Missing or nonfinite gate values fail the corresponding check. The batch import still validates required columns and stores excluded records in SQLite. Neither API route writes to the batch tables.
+
+For both `POST /score` and `POST /score/csv`, `count` is the number scored. Each entry in `disqualified` includes a one-based data row number, the lead ID if supplied, and every gate field that failed. Excluded records receive no prediction or tier. When all rows fail, the response looks like this.
+
+```json
+{
+  "count": 0,
+  "scored": [],
+  "disqualified": [
+    {"row": 1, "lead_id": "DS00001", "failed_fields": ["total_mca_balance"]}
+  ]
+}
+```
+
+The JSON endpoint also returns `model_version`. Both endpoints require a loaded model. For CSV, send the generated input as multipart form field `file`.
 
 ---
 
@@ -160,7 +160,7 @@ mca-debt-settlement-scoring/
 │       └── logger.py                    # Structured logging → stdout + file
 │
 ├── tests/
-│   └── test_all.py                      # 18 tests: ingestion, features, model, scorer
+│   └── test_all.py                      # Ingestion, features, model, scorer and API tests
 │
 └── logs/
     └── pipeline_YYYYMMDD.log
@@ -243,7 +243,8 @@ curl -X POST http://localhost:8000/score \
   }'
 ```
 
-**Response:**
+**Illustrative response**
+
 ```json
 {
   "scored": [{
@@ -261,6 +262,7 @@ curl -X POST http://localhost:8000/score \
     "legal_pressure_score": 0.7850
   }],
   "count": 1,
+  "disqualified": [],
   "model_version": "1.0.0"
 }
 ```
@@ -277,7 +279,7 @@ This endpoint summarizes the current scored data, including training rows.
 
 ```bash
 pytest
-# 18 passed — ingestion, features, model, scorer all covered
+pytest -k test_api   # Run just the JSON and CSV eligibility examples
 ```
 
 ---
@@ -313,7 +315,7 @@ are centralized in `configs/pipeline.yaml` — no hardcoded values anywhere in l
 | API | FastAPI + Uvicorn |
 | Storage | SQLite — 3 tables: raw_leads, disqualified_leads, scored_leads |
 | Config | YAML (PyYAML) |
-| Testing | pytest + pytest-cov (18 tests, 72% coverage) |
+| Testing | pytest + pytest-cov |
 
 ---
 
@@ -325,24 +327,6 @@ are centralized in `configs/pipeline.yaml` — no hardcoded values anywhere in l
 | DS00214 | Business #214 | Restaurant | $133,700 | 0.516 | 4 | 3 | 0.9844 | **hot** |
 | DS00517 | Business #517 | Retail | $71,000 | 0.412 | 2 | 1 | 0.4823 | **warm** |
 | DS00033 | Business #33 | Staffing | $169,100 | 1.071 | 1 | 1 | 0.1882 | cold |
-
----
-
-## 💡 Why This Matters
-
-In MCA debt settlement, the cost of a missed enrollment is lost revenue. The cost of
-pursuing a bad lead is wasted consultant time plus compliance risk from calling
-unqualifiable prospects.
-
-This engine creates an objective, repeatable triage system:
-- **Hot leads** get called within the hour
-- **Warm leads** go into a structured follow-up sequence
-- **Cold leads** get a nurture email and are revisited in 30 days
-- **Disqualified leads** never enter the funnel at all
-
-The same model plugs directly into a real intake pipeline by replacing the CSV loader
-with a webhook receiver (web form POST, affiliate feed, etc.) — the ML and API layers
-are unchanged.
 
 ---
 

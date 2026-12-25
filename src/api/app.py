@@ -24,6 +24,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from src.features.engineer import DebtSettlementFeatureEngineer
+from src.ingestion.loader import split_by_eligibility
 from src.models.scorer import DebtSettlementScorer
 from src.utils.config import PipelineConfig
 from src.utils.logger import get_logger
@@ -127,10 +128,36 @@ class BatchScoreRequest(BaseModel):
     leads: list[LeadInput]
 
 
+class DisqualifiedLead(BaseModel):
+    row: int
+    lead_id: Optional[str]
+    failed_fields: list[str]
+
+
 class BatchScoreResponse(BaseModel):
     scored: list[ScoredLead]
     count: int
+    disqualified: list[DisqualifiedLead] = Field(default_factory=list)
     model_version: str = "1.0.0"
+
+
+def _score_eligible(df: pd.DataFrame):
+    """Filter before deriving features. Keep API requests out of the batch tables."""
+    df = df.reset_index(drop=True)
+    eligible, failed = split_by_eligibility(df, cfg.ingestion["hard_disqualify"])
+    excluded = []
+    for index, checks in failed.iterrows():
+        lead_id = df.loc[index].get("lead_id")
+        excluded.append(
+            DisqualifiedLead(
+                row=index + 1,
+                lead_id=None if pd.isna(lead_id) else str(lead_id),
+                failed_fields=checks.index[checks].tolist(),
+            )
+        )
+    if eligible.empty:
+        return pd.DataFrame(), excluded
+    return _scorer.score(_fe.derive(eligible.reset_index(drop=True))), excluded
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
@@ -164,8 +191,7 @@ def score_leads(request: BatchScoreRequest):
         raise HTTPException(503, "Model not available. Run training pipeline first.")
 
     df = pd.DataFrame([lead.model_dump() for lead in request.leads])
-    df = _fe.derive(df)
-    scored = _scorer.score(df)
+    scored, excluded = _score_eligible(df)
 
     results = []
     for _, row in scored.iterrows():
@@ -185,7 +211,7 @@ def score_leads(request: BatchScoreRequest):
                 legal_pressure_score=row.get("legal_pressure_score"),
             )
         )
-    return BatchScoreResponse(scored=results, count=len(results))
+    return BatchScoreResponse(scored=results, count=len(results), disqualified=excluded)
 
 
 @app.post("/score/csv", tags=["Scoring"])
@@ -197,22 +223,21 @@ async def score_csv(file: UploadFile = File(...)):
         df = pd.read_csv(io.StringIO(contents.decode("utf-8")))
     except Exception as e:
         raise HTTPException(400, f"CSV parse error: {e}")
-    df = _fe.derive(df)
-    scored = _scorer.score(df)
+    scored, excluded = _score_eligible(df)
+    columns = [
+        "lead_id",
+        "business_name",
+        "industry",
+        "state",
+        "enroll_probability",
+        "score_tier",
+        "financial_distress_index",
+        "legal_pressure_score",
+    ]
     return {
         "count": len(scored),
-        "scored": scored[
-            [
-                "lead_id",
-                "business_name",
-                "industry",
-                "state",
-                "enroll_probability",
-                "score_tier",
-                "financial_distress_index",
-                "legal_pressure_score",
-            ]
-        ].to_dict(orient="records"),
+        "scored": json.loads(scored.reindex(columns=columns).to_json(orient="records")),
+        "disqualified": [item.model_dump() for item in excluded],
     }
 
 

@@ -309,3 +309,84 @@ class TestModel:
         assert "enroll_probability" in result.columns
         assert "score_tier" in result.columns
         assert "financial_distress_index" in result.columns
+
+
+# ── API eligibility ──────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def score_request(cfg, fe, monkeypatch):
+    import asyncio
+    from tempfile import SpooledTemporaryFile
+
+    from fastapi import UploadFile
+
+    from src.api import app as api
+
+    seen = []
+
+    class FixedModel:
+        def predict_proba(self, features):
+            seen.extend(features["total_mca_balance"].tolist())
+            return np.tile([0.25, 0.75], (len(features), 1))
+
+    monkeypatch.setattr(api, "cfg", cfg)
+    monkeypatch.setattr(api, "_fe", fe, raising=False)
+    monkeypatch.setattr(api, "_scorer", DebtSettlementScorer(cfg, FixedModel()))
+
+    def submit(df, mode):
+        if mode == "csv":
+            with SpooledTemporaryFile() as stream:
+                stream.write(df.to_csv(index=False).encode())
+                stream.seek(0)
+                result = asyncio.run(api.score_csv(UploadFile(file=stream)))
+        else:
+            batch = api.BatchScoreRequest(leads=df.to_dict(orient="records"))
+            result = api.score_leads(batch).model_dump()
+        return result, seen
+
+    return submit
+
+
+@pytest.mark.parametrize("mode", ["json", "csv"])
+def test_api_uses_batch_eligibility(cfg, score_request, mode):
+    from src.ingestion.loader import DebtSettlementIngestionPipeline
+
+    df = make_df(4)
+    df.loc[0, "total_mca_balance"] = 9999
+    df.loc[1, ["total_mca_balance", "monthly_gross_revenue"]] = [10000, 8000]
+    df.loc[2, "monthly_gross_revenue"] = 7999
+    df.loc[3, "months_delinquent"] = 0
+
+    result, seen = score_request(df, mode)
+    assert not cfg.db_path.exists()
+    assert seen == [10000]
+    assert result["count"] == 1
+    assert result["scored"][0]["score_tier"] == "hot"
+    assert result["disqualified"] == [
+        {"row": 1, "lead_id": "DS00000", "failed_fields": ["total_mca_balance"]},
+        {"row": 3, "lead_id": "DS00002", "failed_fields": ["monthly_gross_revenue"]},
+        {"row": 4, "lead_id": "DS00003", "failed_fields": ["months_delinquent"]},
+    ]
+
+    df.to_csv(cfg.raw_data_path, index=False)
+    ingested = DebtSettlementIngestionPipeline(cfg).run()
+    assert [r["lead_id"] for r in result["scored"]] == ingested["lead_id"].tolist()
+
+
+@pytest.mark.parametrize("mode", ["json", "csv"])
+def test_api_reports_missing_fields_without_scoring(cfg, score_request, mode):
+    df = make_df(1).drop(columns=["months_delinquent", "lead_id"])
+    df.loc[0, "monthly_gross_revenue"] = 0
+    result, seen = score_request(df, mode)
+    assert not cfg.db_path.exists()
+    assert seen == []
+    assert result["count"] == 0
+    assert result["scored"] == []
+    assert result["disqualified"] == [
+        {
+            "row": 1,
+            "lead_id": None,
+            "failed_fields": ["monthly_gross_revenue", "months_delinquent"],
+        }
+    ]

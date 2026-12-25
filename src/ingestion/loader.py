@@ -24,6 +24,28 @@ from src.utils.config import PipelineConfig
 logger = get_logger(__name__)
 
 
+def split_by_eligibility(df: pd.DataFrame, rules: dict):
+    """Return eligible rows and the failed checks for each excluded input index."""
+    fields = ["total_mca_balance", "monthly_gross_revenue", "months_delinquent"]
+    values = df.reindex(columns=fields).apply(pd.to_numeric, errors="coerce")
+    values = values.replace([float("inf"), float("-inf")], float("nan"))
+    passed = pd.DataFrame(
+        {
+            "total_mca_balance": values.total_mca_balance
+            >= rules["min_total_mca_balance"],
+            "monthly_gross_revenue": values.monthly_gross_revenue
+            >= rules["min_monthly_revenue"],
+            "months_delinquent": values.months_delinquent
+            > rules["max_months_delinquent"],
+        }
+    ).fillna(False)
+    keep = passed.all(axis=1)
+    eligible = df.loc[keep].copy()
+    # A malformed CSV cell can make the entire source column text.
+    eligible[fields] = values.loc[keep]
+    return eligible, ~passed.loc[~keep]
+
+
 class DebtSettlementIngestionPipeline:
     """
     Ingests raw MCA debt settlement leads, applies qualification gates,
@@ -136,27 +158,13 @@ class DebtSettlementIngestionPipeline:
         Disqualified leads are stored separately for reporting.
         """
         rules = self.cfg.ingestion["hard_disqualify"]
-        before = len(df)
-
-        keep = pd.Series(True, index=df.index)
-
-        if "total_mca_balance" in df.columns:
-            keep &= df["total_mca_balance"].fillna(0) >= rules["min_total_mca_balance"]
-
-        if "monthly_gross_revenue" in df.columns:
-            keep &= (
-                df["monthly_gross_revenue"].fillna(0) >= rules["min_monthly_revenue"]
-            )
-
-        if "months_delinquent" in df.columns:
-            keep &= df["months_delinquent"].fillna(0) > rules["max_months_delinquent"]
-
-        disq_df = df[~keep].copy()
+        eligible, failed = split_by_eligibility(df, rules)
+        disq_df = df.loc[failed.index].copy()
         disq_df["disqualify_reason"] = "hard_disqualify_at_ingestion"
         self._persist_disqualified(disq_df)
 
-        df = df[keep].reset_index(drop=True)
-        n_disq = before - len(df)
+        df = eligible.reset_index(drop=True)
+        n_disq = len(failed)
         logger.info(
             f"Hard-disqualify: removed {n_disq:,} leads "
             f"(balance < ${rules['min_total_mca_balance']:,}, "
